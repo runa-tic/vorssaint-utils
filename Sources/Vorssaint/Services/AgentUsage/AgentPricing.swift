@@ -92,6 +92,9 @@ struct AgentPriceList: Equatable {
     let usOnlyMultiplier: Double
     /// These trailing Codex entries carry explicit tier availability. Older lists omit the section.
     var tieredModelCount: Int?
+    /// Gemini API models; older or external lists may omit the section.
+    var gemini: [Model] = []
+    var hasGeminiModels = false
 
     static let empty = AgentPriceList(updated: .distantPast, claude: [], codex: [], claudePlans: [], codexPlans: [],
                                       webSearch: 0, usOnlyMultiplier: 1)
@@ -110,9 +113,18 @@ struct AgentPriceList: Equatable {
         let tiered = codex["tieredModels"] as? [[String: Any]]
         guard codex["tieredModels"] == nil || tiered != nil,
               let codexModels = models(regular, prefix: nil, tiered: tiered ?? []) else { return nil }
+        var geminiModels: [Model] = []
+        var hasGemini = false
+        if let rawGemini = json["gemini"] {
+            guard let gemini = rawGemini as? [String: Any],
+                  let decoded = models(gemini["models"], prefix: "gemini-") else { return nil }
+            geminiModels = decoded
+            hasGemini = true
+        }
         return AgentPriceList(updated: updated, claude: claudeModels, codex: codexModels,
                               claudePlans: claudePlans, codexPlans: codexPlans, webSearch: webSearch,
-                              usOnlyMultiplier: usOnly, tieredModelCount: tiered?.count)
+                              usOnlyMultiplier: usOnly, tieredModelCount: tiered?.count,
+                              gemini: geminiModels, hasGeminiModels: hasGemini)
     }
 
     /// The newer of the list inside the app and the last one downloaded. On
@@ -131,6 +143,10 @@ struct AgentPriceList: Equatable {
             downloaded.codex = regular + tiered
             downloaded.tieredModelCount = count
         }
+        if !downloaded.hasGeminiModels, shipped.hasGeminiModels {
+            downloaded.gemini = shipped.gemini
+            downloaded.hasGeminiModels = true
+        }
         return downloaded
     }
 
@@ -140,7 +156,7 @@ struct AgentPriceList: Equatable {
         var seen = Set<String>()
         for (index, entry) in (regular + tiered).enumerated() {
             guard let id = entry["id"] as? String, identifier(id, length: 64), seen.insert(id).inserted,
-                  prefix.map(id.hasPrefix) ?? !id.hasPrefix("claude-"),
+                  prefix.map(id.hasPrefix) ?? (!id.hasPrefix("claude-") && !id.hasPrefix("gemini-")),
                   let input = number(entry["input"], in: 0...1_000),
                   let output = number(entry["output"], in: 0...1_000),
                   let cacheRead = number(entry["cacheRead"], in: 0...1_000) else { return nil }
@@ -247,6 +263,7 @@ enum AgentPricing {
     static func normalized(_ model: String) -> String {
         var id = model.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if let range = id.range(of: "claude-") { id = String(id[range.lowerBound...]) }
+        else if let range = id.range(of: "gemini-") { id = String(id[range.lowerBound...]) }
         // Copilot names Claude point releases with a dot where Anthropic's
         // own logs and the public price list use a dash.
         if id.hasPrefix("claude-") { id = id.replacingOccurrences(of: ".", with: "-") }
@@ -258,14 +275,14 @@ enum AgentPricing {
     }
 
     /// Words that make a variant a model of its own, with its own price.
-    static let siblings = ["mini", "nano", "pro", "lite", "research", "search", "audio", "realtime",
+    static let siblings = ["mini", "nano", "pro", "lite", "flash", "research", "search", "audio", "realtime",
                            "transcribe", "tts", "cyber", "image", "law"]
 
     /// The longest matching family wins, so a point release the list names
     /// never inherits the price of the version it extends.
     static func price(for model: String, in list: AgentPriceList = AgentPricing.list) -> AgentPrice? {
         let id = normalized(model)
-        let table = id.hasPrefix("claude-") ? list.claude : list.codex
+        let table = id.hasPrefix("claude-") ? list.claude : id.hasPrefix("gemini-") ? list.gemini : list.codex
         guard let match = table.filter({ matches(id, family: $0.id) })
             .max(by: { $0.id.count < $1.id.count }) else { return nil }
         // A smaller, larger or specialized sibling the list does not name is
@@ -337,11 +354,28 @@ enum AgentPricing {
             parts.removeAll { $0.count >= 6 && $0.allSatisfy(\.isNumber) }
             parts.removeAll { $0.hasPrefix("v") && $0.dropFirst().first?.isNumber == true }
             parts.removeAll { $0 == "latest" }
+            if let last = parts.last, ["low", "medium", "high", "xhigh"].contains(last), parts.count > 1 {
+                parts.removeLast()
+            }
             let words = parts.filter { !$0.allSatisfy({ $0.isNumber || $0 == "." }) }
             let versions = parts.filter { $0.allSatisfy({ $0.isNumber || $0 == "." }) }
             let version = versions.joined(separator: ".")
             let name = [words.first?.capitalized ?? "", version] + words.dropFirst().map(\.capitalized)
             return name.filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        if id.hasPrefix("gemini-") {
+            let family = id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? id
+            var parts = family.dropFirst(7).split(separator: "-").map(String.init)
+            parts.removeAll { $0 == "latest" }
+            parts.removeAll { $0.count >= 6 && $0.allSatisfy(\.isNumber) }
+            if parts.count >= 3, parts.suffix(2).allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isNumber) }) {
+                parts.removeLast(2)
+            }
+            if let last = parts.last, ["low", "medium", "high", "xhigh", "max"].contains(last), parts.count > 1 {
+                parts.removeLast()
+            }
+            guard !parts.isEmpty else { return "Gemini" }
+            return (["Gemini"] + parts.map { $0.first?.isNumber == true ? $0 : $0.capitalized }).joined(separator: " ")
         }
         guard id.hasPrefix("gpt-") else { return id }
         var parts = id.dropFirst(4).split(separator: "-").map(String.init)

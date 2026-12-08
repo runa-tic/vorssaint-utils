@@ -13,6 +13,7 @@ enum HarnessReaderContractTests {
         openCodeGolden(suite)
         copilotGolden(suite)
         cursorGolden(suite)
+        antigravityGolden(suite)
     }
 
     private static func line(_ json: String) -> Data { Data(json.utf8) }
@@ -166,5 +167,24 @@ enum HarnessReaderContractTests {
         suite.expect(reader.parse(end, state: &state, now: now)
                         == [.turnEnded(now, completed: true, duration: nil)] && !state.turnOpen,
                      "a Cursor turn_ended finishes its turn")
+    }
+
+    private static func antigravityGolden(_ suite: TestSuite) {
+        let now = Date(timeIntervalSince1970: 1_796_700_000)
+        var state = AgentLogState(session: "s", project: "app")
+        let reader = AgentProvider.antigravity.reader
+        let prompt = line(#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T02:41:50Z","content":"hi"}"#)
+        let t0 = AgentTimestamp.parse("2026-12-08T02:41:50Z")!
+        suite.expect(reader.parse(prompt, state: &state, now: now) == [.turnBegan(t0), .turnContext(model: "", project: "app")]
+                        && state.turnOpen,
+                     "an Antigravity user prompt opens its turn")
+        let toolStep = line(#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T02:41:55Z","model":"gemini-4-neon-xhigh","input_tokens":100,"cache_read_tokens":50,"output_tokens":20,"tool_calls":[{"name":"read_file"}]}"#)
+        suite.expect(reader.parse(toolStep, state: &state, now: now).count == 3 && state.turnOpen,
+                     "an Antigravity planner step with tool calls keeps the turn active and records usage")
+        let doneStep = line(#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T02:42:00Z","model":"gemini-4-neon-xhigh","input_tokens":80,"cache_read_tokens":150,"output_tokens":40,"content":"done"}"#)
+        let t2 = AgentTimestamp.parse("2026-12-08T02:42:00Z")!
+        suite.expect(reader.parse(doneStep, state: &state, now: now).last == .turnEnded(t2, completed: true, duration: nil)
+                        && !state.turnOpen,
+                     "a final Antigravity planner response completes its turn")
     }
 }
