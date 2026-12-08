@@ -273,11 +273,30 @@ private struct NotchAgentLimitsCard: View {
     }
 
     /// Two rows fit: the session and whichever longer window binds first.
+    /// Antigravity shows only its Gemini 5h and weekly pools; its third-party
+    /// Claude/GPT pool fills the spare row on Claude's card when Claude has
+    /// only one bar (e.g. an Ultra plan with no 5h session limit).
     private var windows: [AgentLimitWindow] {
-        let all = (limits?.windows ?? []).map { AgentLimitSupport.current($0, at: now) }
+        let raw = (limits?.windows ?? []).map { AgentLimitSupport.current($0, at: now) }
+        let all = provider == .antigravity ? raw.filter { $0.scope == nil } : raw
         let session = all.first { $0.kind == .session }
         let longer = all.filter { $0.kind != .session }.max { $0.usedPercent < $1.usedPercent }
-        return [session, longer].compactMap { $0 }
+        var shown = [session, longer].compactMap { $0 }
+        if provider == .claude, shown.count == 1, let antigravity = snapshot.limits[.antigravity] {
+            let thirdParty = antigravity.windows
+                .filter { $0.scope != nil }
+                .map { AgentLimitSupport.current($0, at: now) }
+            if let extra = thirdParty.max(by: { lhs, rhs in
+                lhs.usedPercent != rhs.usedPercent
+                    ? lhs.usedPercent < rhs.usedPercent
+                    : lhs.kind != .weekly && rhs.kind == .weekly
+            }) {
+                shown.append(AgentLimitWindow(id: extra.id, kind: extra.kind, minutes: extra.minutes,
+                                              scope: "AGY", usedPercent: extra.usedPercent,
+                                              resetsAt: extra.resetsAt, estimatedResetsAt: extra.estimatedResetsAt))
+            }
+        }
+        return shown
     }
 
     var body: some View {
